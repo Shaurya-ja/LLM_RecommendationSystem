@@ -217,3 +217,5 @@ data/movielens/
         ├── clusters_val.csv
         └── clusters_test.csv
 ```
+Evaluation Metrics for movie lens :
+<img width="523" height="86" alt="image" src="https://github.com/user-attachments/assets/cd1d6b4d-499d-48b3-8e0d-6973bdad26d7" />
