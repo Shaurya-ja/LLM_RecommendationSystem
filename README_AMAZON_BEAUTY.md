@@ -205,8 +205,4 @@ data/amazon_beauty/
         └── clusters_test.csv
 ```
 This is the output of Evaluations measures that we ran for this:
-Final Pipeline Evaluation Synthesis Summary (Amazon Beauty):
-                         Precision@10 Recall@10    NDCG@10      MAP@10      
-Implicit ALS             0.0037       0.0288       0.0178       0.0141      
-Neural CF (PyTorch)      0.0454       0.3996       0.1811       0.1071      
-Surprise SVD             0.0061       0.0515       0.0243       0.0153 
+<img width="607" height="82" alt="image" src="https://github.com/user-attachments/assets/4791b369-99d0-4804-b0a0-7030fdb81eb9" />
