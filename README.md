@@ -77,14 +77,20 @@ MF SVD + LLM Re-rank (Top-10)	0.0660	0.0401	0.0841	0.0369
 Note: LLM re-ranking on MF SVD candidates yields a +33% NDCG@10 improvement and a +45% MAP@10 improvement.
 
 Amazon Beauty Dataset Results
-Pipeline / Strategy	Precision@10	Recall@10	NDCG@10	MAP@10
-UBCF (Base Top-10)	0.0080	0.0550	0.0478	0.0410
-UBCF + LLM Re-rank (Top-10)	0.0540	0.4950	0.4869	0.4728
-MF SVD (Base Top-10)	0.0030	0.0200	0.0094	0.0051
-MF SVD + LLM Re-rank (Top-10)	0.0270	0.2350	0.2367	0.2283
-Note: LLM re-ranking on the Amazon Beauty dataset shows a 10x improvement in NDCG@10 and an 11x improvement in MAP@10 compared to baseline filtering.
+| Pipeline / Strategy | Precision@10 | Recall@10 | NDCG@10 | MAP@10 |
+|---|---|---|---|---|
+| **UBCF (Base Top-10)** | 0.0080 | 0.0550 | 0.0478 | 0.0410 |
+| **UBCF + LLM Re-rank (Top-10)** | **0.0540** | **0.4950** | **0.4869** | **0.4728** |
+| **MF SVD (Base Top-10)** | 0.0030 | 0.0200 | 0.0094 | 0.0051 |
+| **MF SVD + LLM Re-rank (Top-10)** | **0.0270** | **0.2350** | **0.2367** | **0.2283** |
 
-Repository Structure
+*Key takeaway: LLM Re-ranking on Amazon Beauty achieves **10x higher NDCG@10** and **11x higher MAP@10** over baseline filtering.*
+
+---
+
+## 📁 Repository Structure
+
+```
 LLM_RecommendationSystem-main/
 ├── README.md                      # Main project guide & instructions
 ├── README_MOVIELENS.md            # Detailed MovieLens documentation
@@ -97,6 +103,8 @@ LLM_RecommendationSystem-main/
 ├── amazon_beauty_benchmark.py     # Standard baseline benchmark for Amazon Beauty
 ├── movielens-clustering/          # SentenceBERT clustering pipeline for MovieLens
 └── amazon-beauty-clustering/      # SentenceBERT clustering pipeline for Amazon Beauty
+```
+
 Command Reference Quickstart
 Bash
 # MovieLens-100K Execution
