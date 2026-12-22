@@ -1,5 +1,6 @@
 import os
 import argparse
+import random
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import LabelEncoder
@@ -7,6 +8,9 @@ from sklearn.preprocessing import LabelEncoder
 from movielens_benchmark import download_and_extract_movielens, evaluate_ranking
 from recommenders import UserBasedCF, MatrixFactorizationSVD, ImplicitALSRecommender
 from llm_reranker import LLMReranker
+
+random.seed(42)
+np.random.seed(42)
 
 GENRE_NAMES = [
     'unknown', 'Action', 'Adventure', 'Animation', "Children's", 'Comedy',
@@ -72,15 +76,24 @@ def build_user_profiles(df_train, movie_metadata, raw_item_encoder):
         
     return user_profiles
 
+def _fmt_delta(base_val, new_val):
+    if base_val == 0:
+        return "n/a"
+    pct = ((new_val - base_val) / base_val) * 100.0
+    return f"{pct:+.1f}%"
+
 def main():
-    parser = argparse.ArgumentParser(description="LLM Re-ranking Benchmark for MovieLens-100K")
-    parser.add_argument("--llm-mode", type=str, default="semantic_zero_shot", choices=["semantic_zero_shot", "openai", "gemini", "huggingface"], help="LLM backend mode")
-    parser.add_argument("--llm-model", type=str, default="all-MiniLM-L6-v2", help="Model name or HF model string")
+    parser = argparse.ArgumentParser(description="Semantic / LLM Re-ranking Benchmark for MovieLens-100K")
+    parser.add_argument("--llm-mode", type=str, default="semantic_zero_shot", choices=["semantic_zero_shot", "openai", "gemini", "huggingface"], help="Re-ranking backend: 'semantic_zero_shot' (Sentence-BERT embeddings) or generative LLM ('openai', 'gemini', 'huggingface')")
+    parser.add_argument("--llm-model", type=str, default="all-MiniLM-L6-v2", help="Embedding model (for semantic_zero_shot) or generative LLM name")
     parser.add_argument("--top-n", type=int, default=50, help="Candidate pool size N for re-ranking")
     parser.add_argument("--eval-users", type=int, default=200, help="Number of test users to evaluate for fast benchmarking")
     args = parser.parse_args()
 
-    print("🎬 MovieLens-100K LLM Re-Ranking Pipeline (UBCF / MF -> LLM -> Re-ranked List)")
+    reranker = LLMReranker(mode=args.llm_mode, model_name=args.llm_model)
+    mode_heading = "LLM Re-Ranking" if reranker.is_generative_llm else "Semantic Embedding Re-Ranking"
+
+    print(f"🎬 MovieLens-100K {mode_heading} Pipeline (UBCF / MF -> {reranker.strategy_label})")
     extract_path = download_and_extract_movielens()
     
     # Load ratings
@@ -131,13 +144,10 @@ def main():
         meta = movie_metadata.get(raw_mid, {"title": f"Movie #{raw_mid}", "genres": "Unknown"})
         item_idx_to_meta[idx] = f"{meta['title']} | Genres: {meta['genres']}"
 
-    # Initialize LLM Re-ranker
-    reranker = LLMReranker(mode=args.llm_mode, model_name=args.llm_model)
-
-    # Pre-encode item metadata if using semantic zero-shot
+    # Pre-encode item metadata if using dense semantic re-ranking
     item_emb_cache = None
     if args.llm_mode == "semantic_zero_shot":
-        print("⚡ Pre-encoding movie metadata for fast re-ranking...")
+        print("⚡ Pre-encoding movie metadata for fast semantic re-ranking...")
         all_item_ids = list(item_idx_to_meta.keys())
         all_item_texts = [item_idx_to_meta[idx] for idx in all_item_ids]
         encoded_embs = reranker.embedder.encode(all_item_texts, convert_to_tensor=True, show_progress_bar=False)
@@ -150,7 +160,7 @@ def main():
     ubcf = UserBasedCF(k_neighbors=30)
     ubcf.fit(df_train, N_USERS, N_ITEMS)
     
-    print("⏳ Generating UBCF candidates & performing LLM re-ranking...")
+    print(f"⏳ Generating UBCF candidates & performing {reranker.strategy_label}...")
     ubcf_base_recs = {}
     ubcf_llm_recs = {}
     
@@ -178,7 +188,7 @@ def main():
     mf = MatrixFactorizationSVD(n_factors=50, random_state=42)
     mf.fit(df_train, user_encoder, item_encoder)
     
-    print("⏳ Generating MF candidates & performing LLM re-ranking...")
+    print(f"⏳ Generating MF candidates & performing {reranker.strategy_label}...")
     mf_base_recs = {}
     mf_llm_recs = {}
     
@@ -200,22 +210,31 @@ def main():
     # ──────────────────────────────────────────────────────────────────────
     # FINAL METRICS EVALUATION SYNTHESIS
     # ──────────────────────────────────────────────────────────────────────
-    print("\n" + "="*80)
-    print("🏆 MOVIELENS-100K LLM RE-RANKING EVALUATION SYNTHESIS RESULTS")
-    print("="*80)
-    print(f"{'Pipeline / Strategy':<32} {'Precision@10':<12} {'Recall@10':<12} {'NDCG@10':<12} {'MAP@10':<12}")
-    print("-" * 80)
+    print("\n" + "="*92)
+    print(f"🏆 MOVIELENS-100K — {reranker.strategy_label.upper()} EVALUATION SYNTHESIS RESULTS")
+    print("="*92)
+    print(f"{'Pipeline / Strategy':<44} {'Precision@10':<12} {'Recall@10':<12} {'NDCG@10':<12} {'MAP@10':<12}")
+    print("-" * 92)
     
     models = [
         ("UBCF (Base Top-10)", ubcf_base_metrics),
-        ("UBCF + LLM Re-rank (Top-10)", ubcf_llm_metrics),
+        (f"UBCF + {reranker.strategy_label}", ubcf_llm_metrics),
         ("MF SVD (Base Top-10)", mf_base_metrics),
-        ("MF SVD + LLM Re-rank (Top-10)", mf_llm_metrics)
+        (f"MF SVD + {reranker.strategy_label}", mf_llm_metrics)
     ]
     
     for name, metrics in models:
-        print(f"{name:<32} {metrics['Precision@10']:<12.4f} {metrics['Recall@10']:<12.4f} {metrics['NDCG@10']:<12.4f} {metrics['MAP@10']:<12.4f}")
-    print("="*80 + "\n")
+        print(f"{name:<44} {metrics['Precision@10']:<12.4f} {metrics['Recall@10']:<12.4f} {metrics['NDCG@10']:<12.4f} {metrics['MAP@10']:<12.4f}")
+    print("-" * 92)
+    print(
+        f"Δ UBCF   : NDCG@10 {_fmt_delta(ubcf_base_metrics['NDCG@10'], ubcf_llm_metrics['NDCG@10'])} | "
+        f"MAP@10 {_fmt_delta(ubcf_base_metrics['MAP@10'], ubcf_llm_metrics['MAP@10'])}"
+    )
+    print(
+        f"Δ MF SVD : NDCG@10 {_fmt_delta(mf_base_metrics['NDCG@10'], mf_llm_metrics['NDCG@10'])} | "
+        f"MAP@10 {_fmt_delta(mf_base_metrics['MAP@10'], mf_llm_metrics['MAP@10'])}"
+    )
+    print("="*92 + "\n")
 
 if __name__ == "__main__":
     main()

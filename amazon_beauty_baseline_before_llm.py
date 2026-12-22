@@ -1,3 +1,4 @@
+import argparse
 import os
 import gzip
 import json
@@ -8,15 +9,24 @@ import pandas as pd
 from sklearn.preprocessing import LabelEncoder
 
 from recommenders import UserBasedCF, MatrixFactorizationSVD, ImplicitALSRecommender
-from amazon_beauty_benchmark import download_and_parse_amazon_beauty, evaluate_ranking
+from amazon_beauty_benchmark import download_and_parse_amazon_category, evaluate_ranking
 
 # Seed initialization
 random.seed(42)
 np.random.seed(42)
 
 def main():
-    print("💄 Amazon Beauty Baseline Recommender Models (BEFORE LLM Re-Ranking)...")
-    df = download_and_parse_amazon_beauty()
+    parser = argparse.ArgumentParser(description="Amazon v2 5-Core Baseline Recommender Models")
+    parser.add_argument(
+        "--category",
+        type=str,
+        default="Luxury_Beauty",
+        help="Amazon v2 5-core category (e.g., Luxury_Beauty, Industrial_and_Scientific, All_Beauty)",
+    )
+    args = parser.parse_args()
+
+    print(f"🛍️  Amazon {args.category} Baseline Recommender Models (BEFORE Re-Ranking)...")
+    df = download_and_parse_amazon_category(category=args.category)
     
     # Encode user/item IDs
     user_encoder = LabelEncoder()
@@ -83,7 +93,7 @@ def main():
     # FINAL BASELINE SYNTHESIS DISPLAY
     # ──────────────────────────────────────────────────────────────────────
     print("\n" + "="*80)
-    print("📊 AMAZON BEAUTY BASELINE RESULTS (BEFORE LLM RE-RANKING)")
+    print(f"📊 AMAZON {args.category.upper()} BASELINE RESULTS (BEFORE RE-RANKING)")
     print("="*80)
     print(f"{'Baseline Model':<28} {'Precision@10':<12} {'Recall@10':<12} {'NDCG@10':<12} {'MAP@10':<12}")
     print("-" * 80)

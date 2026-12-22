@@ -1,15 +1,15 @@
 import numpy as np
 import pandas as pd
 from scipy.sparse import csr_matrix
-from sklearn.metrics.pairwise import cosine_similarity
+from sklearn.preprocessing import normalize
 import implicit
 import surprise
 
 class UserBasedCF:
-    """User-Based Collaborative Filtering (UBCF) Recommender."""
+    """User-Based Collaborative Filtering (UBCF) Recommender using sparse cosine similarity."""
     def __init__(self, k_neighbors=30):
         self.k_neighbors = k_neighbors
-        self.user_sim_matrix = None
+        self.norm_matrix = None
         self.train_matrix = None
         self.n_users = 0
         self.n_items = 0
@@ -19,43 +19,38 @@ class UserBasedCF:
         self.n_users = n_users
         self.n_items = n_items
         
-        # Build rating matrix
+        # Build sparse user-item rating matrix
         ratings = df_train['rating'].values if 'rating' in df_train.columns else np.ones(len(df_train))
         self.train_matrix = csr_matrix(
-            (ratings, (df_train['user_idx'], df_train['item_idx'])),
+            (ratings.astype(np.float32), (df_train['user_idx'], df_train['item_idx'])),
             shape=(n_users, n_items)
         )
         
         # User-seen items lookup
         self.user_seen_items = df_train.groupby('user_idx')['item_idx'].apply(set).to_dict()
         
-        # Compute user-user similarity matrix
-        self.dense_matrix = self.train_matrix.toarray()
-        # Compute cosine similarity between user vectors
-        norms = np.linalg.norm(self.dense_matrix, axis=1, keepdims=True)
-        norms[norms == 0] = 1e-10
-        normalized = self.dense_matrix / norms
-        self.user_sim_matrix = np.dot(normalized, normalized.T)
-        np.fill_diagonal(self.user_sim_matrix, 0.0)
+        # Row-wise L2 normalization for on-demand sparse cosine similarity (scales to large catalogs)
+        self.norm_matrix = normalize(self.train_matrix, norm='l2', axis=1)
 
     def recommend(self, user_idx, top_n=50):
         if user_idx >= self.n_users:
             return []
             
-        sim_scores = self.user_sim_matrix[user_idx]
-        top_neighbors = np.argsort(sim_scores)[::-1][:self.k_neighbors]
+        sim_scores = self.norm_matrix.dot(self.norm_matrix[user_idx].T).toarray().ravel()
+        sim_scores[user_idx] = 0.0
+        
+        k = min(self.k_neighbors, max(1, self.n_users - 1))
+        top_neighbors = np.argsort(sim_scores)[::-1][:k]
         
         seen = self.user_seen_items.get(user_idx, set())
         
         # Compute predicted item scores from top neighbors
-        neighbor_sims = sim_scores[top_neighbors] # (k,)
-        neighbor_ratings = self.dense_matrix[top_neighbors] # (k, n_items)
-        
-        sim_sum = np.sum(np.abs(neighbor_sims))
-        if sim_sum == 0:
+        neighbor_sims = sim_scores[top_neighbors]
+        sim_sum = float(np.sum(np.abs(neighbor_sims)))
+        if sim_sum == 0.0:
             sim_sum = 1.0
             
-        item_scores = np.dot(neighbor_sims, neighbor_ratings) / sim_sum
+        item_scores = np.asarray(neighbor_sims @ self.train_matrix[top_neighbors]).ravel() / sim_sum
         
         # Mask out seen items
         for item_idx in seen:
@@ -63,7 +58,7 @@ class UserBasedCF:
             
         # Top-N candidates
         candidate_indices = np.argsort(item_scores)[::-1][:top_n]
-        return [idx for idx in candidate_indices if item_scores[idx] > -np.inf]
+        return [int(idx) for idx in candidate_indices if item_scores[idx] > -np.inf]
 
 class MatrixFactorizationSVD:
     """Matrix Factorization using Surprise SVD."""

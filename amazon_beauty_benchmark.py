@@ -1,6 +1,8 @@
 import os
 import gzip
+import html
 import json
+import re
 import urllib.request
 import math
 import random
@@ -23,29 +25,40 @@ np.random.seed(42)
 torch.manual_seed(42)
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 
-def download_and_parse_amazon_beauty(dest_dir="data"):
-    """Downloads and extracts the Amazon Beauty 5-core dataset if not already present."""
+def _clean_text(text):
+    """Unescapes HTML entities and strips HTML tags/extra whitespace."""
+    if not text:
+        return ""
+    cleaned = html.unescape(str(text))
+    cleaned = re.sub(r"<[^>]+>", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+def download_and_parse_amazon_category(category="All_Beauty", dest_dir="data", include_review_text=False):
+    """
+    Downloads and parses a UCSD Amazon v2 5-core review dataset (e.g., All_Beauty,
+    Luxury_Beauty, Industrial_and_Scientific, Musical_Instruments).
+    """
     os.makedirs(dest_dir, exist_ok=True)
-    gz_path = os.path.join(dest_dir, "All_Beauty_5.json.gz")
+    filename = f"{category}_5.json.gz"
+    gz_path = os.path.join(dest_dir, filename)
     
-    # Primary and fallback URLs
     urls = [
-        "https://mcauleylab.ucsd.edu/public_datasets/data/amazon_v2/categoryFilesSmall/All_Beauty_5.json.gz",
-        "https://jmcauley.ucsd.edu/data/amazon_v2/categoryFilesSmall/All_Beauty_5.json.gz",
-        "http://deepyeti.ucsd.edu/jianmo/amazon/categoryFilesSmall/All_Beauty_5.json.gz"
+        f"https://mcauleylab.ucsd.edu/public_datasets/data/amazon_v2/categoryFilesSmall/{filename}",
+        f"https://jmcauley.ucsd.edu/data/amazon_v2/categoryFilesSmall/{filename}",
+        f"http://deepyeti.ucsd.edu/jianmo/amazon/categoryFilesSmall/{filename}",
     ]
     
     if not os.path.exists(gz_path):
         download_success = False
         for url in urls:
             try:
-                print(f"📥 Downloading Amazon Beauty 5-core dataset from {url}...")
-                # Add user-agent header to avoid potential HTTP 403 Forbidden errors
+                print(f"📥 Downloading Amazon {category} 5-core dataset from {url}...")
                 req = urllib.request.Request(
-                    url, 
+                    url,
                     headers={'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'}
                 )
-                with urllib.request.urlopen(req) as response, open(gz_path, 'wb') as out_file:
+                with urllib.request.urlopen(req, timeout=120) as response, open(gz_path, 'wb') as out_file:
                     out_file.write(response.read())
                 print("✅ Download complete.")
                 download_success = True
@@ -54,24 +67,126 @@ def download_and_parse_amazon_beauty(dest_dir="data"):
                 print(f"⚠️ Failed to download from {url}: {e}")
         
         if not download_success:
-            raise RuntimeError("❌ CRITICAL ERROR: Could not download the Amazon Beauty dataset from any source.")
+            raise RuntimeError(f"❌ CRITICAL ERROR: Could not download the Amazon {category} dataset from any source.")
             
-    print("📦 Parsing gzipped JSON records...")
+    print(f"📦 Parsing gzipped JSON records for {category}...")
     records = []
     with gzip.open(gz_path, 'rt', encoding='utf-8') as f:
         for line in f:
             if line.strip():
                 item = json.loads(line)
-                records.append({
+                rec = {
                     'userId': item['reviewerID'],
                     'itemId': item['asin'],
                     'rating': float(item['overall']),
-                    'timestamp': int(item['unixReviewTime'])
-                })
+                    'timestamp': int(item['unixReviewTime']),
+                }
+                if include_review_text:
+                    rec['summary'] = _clean_text(item.get('summary', ''))
+                    style = item.get('style', {})
+                    if isinstance(style, dict) and style:
+                        rec['style'] = ", ".join(f"{k} {v}".strip() for k, v in style.items())
+                    else:
+                        rec['style'] = ""
+                records.append(rec)
                 
     df = pd.DataFrame(records)
-    print("✅ Parsed JSON lines into pandas DataFrame.")
+    print(f"✅ Parsed {len(df):,} records ({df['userId'].nunique():,} users, {df['itemId'].nunique():,} items).")
     return df
+
+def download_amazon_product_metadata(category="All_Beauty", dest_dir="data", needed_asins=None):
+    """
+    Downloads and parses official UCSD Amazon v2 product catalog metadata
+    (meta_<category>.json.gz), extracting product titles, brands, categories,
+    features, and descriptions with ZERO review leakage.
+    """
+    os.makedirs(dest_dir, exist_ok=True)
+    filename = f"meta_{category}.json.gz"
+    gz_path = os.path.join(dest_dir, filename)
+    
+    urls = [
+        f"https://mcauleylab.ucsd.edu/public_datasets/data/amazon_v2/metaFiles2/{filename}",
+        f"https://jmcauley.ucsd.edu/data/amazon_v2/metaFiles2/{filename}",
+        f"http://deepyeti.ucsd.edu/jianmo/amazon/metaFiles2/{filename}",
+    ]
+    
+    if not os.path.exists(gz_path):
+        download_success = False
+        for url in urls:
+            try:
+                print(f"📥 Downloading official catalog metadata ({filename}) from {url}...")
+                req = urllib.request.Request(
+                    url,
+                    headers={'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36'}
+                )
+                with urllib.request.urlopen(req, timeout=180) as response, open(gz_path, 'wb') as out_file:
+                    out_file.write(response.read())
+                print("✅ Metadata download complete.")
+                download_success = True
+                break
+            except Exception as e:
+                print(f"⚠️ Failed to download metadata from {url}: {e}")
+        if not download_success:
+            print(f"⚠️ Could not download catalog metadata for {category}; will rely on training-only fallback.")
+            return {}
+
+    needed_set = set(needed_asins) if needed_asins is not None else None
+    product_metadata = {}
+    with gzip.open(gz_path, 'rt', encoding='utf-8') as f:
+        for line in f:
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            asin = item.get('asin')
+            if not asin:
+                continue
+            if needed_set is not None and asin not in needed_set:
+                continue
+
+            title = _clean_text(item.get('title', ''))
+            brand = _clean_text(item.get('brand', ''))
+            cats = item.get('category', [])
+            cat_str = " > ".join(_clean_text(c) for c in cats[:4] if _clean_text(c)) if isinstance(cats, list) else ""
+
+            desc_raw = item.get('description', [])
+            if isinstance(desc_raw, list):
+                desc = " ".join(_clean_text(d) for d in desc_raw if _clean_text(d))
+            else:
+                desc = _clean_text(desc_raw)
+
+            feat_raw = item.get('feature', [])
+            if isinstance(feat_raw, list):
+                feat = "; ".join(_clean_text(ft) for ft in feat_raw[:3] if _clean_text(ft))
+            else:
+                feat = _clean_text(feat_raw)
+
+            parts = []
+            if title:
+                parts.append(f"Title: {title}")
+            if brand:
+                parts.append(f"Brand: {brand}")
+            if cat_str:
+                parts.append(f"Category: {cat_str}")
+            details = desc or feat
+            if details:
+                parts.append(f"Description: {details[:240]}")
+
+            if parts:
+                product_metadata[asin] = {
+                    "asin": asin,
+                    "title": title or f"Product {asin}",
+                    "brand": brand,
+                    "text": " | ".join(parts),
+                }
+
+    return product_metadata
+
+def download_and_parse_amazon_beauty(dest_dir="data"):
+    """Backwards-compatible wrapper for Amazon All_Beauty 5-core dataset."""
+    return download_and_parse_amazon_category(category="All_Beauty", dest_dir=dest_dir)
 
 # ──────────────────────────────────────────────────────────────────────
 # 1. EVALUATION METRICS ENGINE
